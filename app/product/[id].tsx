@@ -14,14 +14,18 @@ export default function ProductDetailScreen() {
     const [loading, setLoading] = useState(true);
     const [selectedSku, setSelectedSku] = useState<any>(null);
     const [isFavorite, setIsFavorite] = useState(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     useEffect(() => {
         const fetchDetail = async () => {
+            setErrorMsg(null);
             try {
                 const data = await productService.getProductDetail(id as string, (provider as string) || 'taobao');
                 setProduct(data.detail || data.data);
-            } catch (error) {
+            } catch (error: any) {
                 console.error('Failed to fetch product detail:', error);
+                const msg = error?.response?.data?.message || error?.message || 'Не удалось загрузить товар';
+                setErrorMsg(msg.includes('Insufficient') ? 'Временно недоступно (технические работы)' : msg);
             } finally {
                 setLoading(false);
             }
@@ -37,12 +41,20 @@ export default function ProductDetailScreen() {
         );
     }
 
-    if (!product) {
+    if (!product || errorMsg) {
         return (
-            <View className="flex-1 justify-center items-center bg-background p-4">
-                <Text className="text-xl font-bold text-foreground">Товар не найден</Text>
-                <TouchableOpacity onPress={() => router.back()} className="mt-4 bg-primary px-6 py-2 rounded-xl">
-                    <Text className="text-primary-foreground font-bold">Назад</Text>
+            <View className="flex-1 justify-center items-center bg-background p-6">
+                <Text className="text-xl font-bold text-foreground text-center">
+                    {errorMsg || 'Товар не найден'}
+                </Text>
+                <Text className="text-muted-foreground text-center mt-2">
+                    Попробуйте позже или свяжитесь с поддержкой
+                </Text>
+                <TouchableOpacity
+                    onPress={() => router.back()}
+                    className="mt-8 bg-primary px-10 py-4 rounded-2xl shadow-lg shadow-primary/20"
+                >
+                    <Text className="text-primary-foreground font-bold text-lg">Вернуться назад</Text>
                 </TouchableOpacity>
             </View>
         );
