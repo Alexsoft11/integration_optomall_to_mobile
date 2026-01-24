@@ -450,20 +450,43 @@ class ProductController extends Controller
      */
     public function productsFromTaoBao(Request $request)
     {
-        $subCategory = $request->subCategory;
+        $subCategory = $request->subCategory ?? 'electronics';
         $lang = $request->lang ?? 'en';
         $page = $request->page ? $request->page : 1;
-        $productsCount = $request->productsCount ? $request->productsCount : 20;
-        $url = "https://api.kongcrdv.com/taobao/api_call.php?api_name=item_search&lang=$lang&q=$subCategory&page=$page&page_size=$productsCount&key=kingdev5809@gmail.com";
+        $productsCount = $request->productsCount ?? $request->pageSize ?? 20;
 
-        $response = Http::get($url);
-        $products = $response->json();
+        // Use TMAPI (1688) as default provider since Onebound key is disabled
+        $tmapiToken = env('TMAPI_TOKEN');
+        $baseApiUrl = "http://api.tmapi.top/1688/en/search/items?keyword=$subCategory&page=$page&page_size=$productsCount&apiToken=$tmapiToken";
+        $proxyUrl = "https://china-proxy.optomall.uz?url=" . urlencode($baseApiUrl);
 
-        return $this->respondWithSuccess([
-            'page' => $page,
-            'page_size' => $productsCount,
-            'products' => ProductResource::collection($products['items']['item'])
-        ]);
+        try {
+            Log::info("Requesting TMAPI via proxy: " . $proxyUrl);
+            $response = Http::timeout(60)->withoutVerifying()->get($proxyUrl);
+            $result = $response->json();
+
+            if (!isset($result['data']['items'])) {
+                Log::warning("TMAPI returned no items: " . json_encode($result));
+                return $this->respondWithSuccess([
+                    'page' => $page,
+                    'page_size' => $productsCount,
+                    'products' => [],
+                    'data' => []
+                ]);
+            }
+
+            $productsData = ProductResource::collection($result['data']['items'])->resolve();
+
+            return $this->respondWithSuccess([
+                'page' => $page,
+                'page_size' => $productsCount,
+                'products' => $productsData,
+                'data' => $productsData
+            ]);
+        } catch (\Exception $e) {
+            Log::error("Error in productsFromTaoBao (TMAPI fallback): " . $e->getMessage());
+            return response()->json(['error' => 'api_error', 'message' => $e->getMessage()], 500);
+        }
     }
 
     /**
@@ -559,57 +582,30 @@ class ProductController extends Controller
         $lang = $request->lang ?? 'en';
         $provider = $request->provider ?? 'taobao';
 
-        // Function to get product details
-        $getProductDetails = function ($provider) use ($productId, $lang) {
-            $url = "https://api.kongcrdv.com/$provider/api_call.php?api_name=item_get&lang=$lang&num_iid=$productId&key=kingdev5809@gmail.com";
-            return Http::get($url)->json();
-        };
-
-        // If product not found, switch the provider
-
-        // // Function to get random products
-        // $getRandomProducts = function ($provider, $pic_url, $lang) {
-        //     $imageSearchUrl = "https://kongcrdv.com/$provider/api/export_api.php?action=item_search_img&key=kingdev5809@gmail.com&imgid=$pic_url&lang=$lang";
-        //     return Http::get($imageSearchUrl)->json();
-        // };
-
-        // // Try to get random products with the initial provider
-        // $randomProducts = $getRandomProducts($provider, $productDetail['item']['pic_url'], $lang);
-
-        // // If random products not found, switch the provider
-        // if (!isset($randomProducts['data']['items']['item']) || empty($randomProducts['data']['items']['item'])) {
-        //     $imageSearchProvider = $provider === 'taobao' ? '1688' : 'taobao';
-        //     $randomProducts = $getRandomProducts($imageSearchProvider, $productDetail['item']['pic_url'], $lang);
-        // }
-
-        // Prepare recommended products
-        // $recommended = ProductTokenResource::collection(collect($randomProducts['data']['items']['item'])->take(5));
-        $productDatabase = Product::where('id', $productId)->first();
-
-        if ($provider == 'local') {
-            $product = new ProductDetailDatabase($productDatabase, $lang);
-        } else {
-            // Try to get product details with the initial provider
-            $productDetail = $getProductDetails($provider);
-            // return $productDetail;
-            // If product not found, switch the provider
-            if (!isset($productDetail['item'])) {
-                // If still not found, return 404 response
-                if (!isset($productDetail['item'])) {
-                    return response()->json(['error' => 'product_not_found'], 404);
-                }
-            }
-            $product = new ProductDetail($productDetail['item'], $provider);
+        if (strpos($productId, 'abb-') !== false) {
+            $productId = str_replace('abb-', '', $productId);
         }
 
-        return $this->respondWithSuccess([
-            'detail' => $product,
-            'score' => [
-                'rating' => $productDetail['item']['seller_info']['item_score'] ?? 4.6,
-                'sold' => $productDetail['item']['sales'] ?? 1000,
-            ],
-            // 'recommended' => $recommended,
-        ]);
+        if ($provider == 'local') {
+            $productDatabase = Product::where('id', $productId)->first();
+            if (!$productDatabase) {
+                $productDatabase = ProductLocal::where('id', $productId)->first();
+            }
+
+            if ($productDatabase) {
+                $product = new ProductDetailDatabase($productDatabase, $lang);
+                return $this->respondWithSuccess([
+                    'detail' => $product,
+                    'score' => [
+                        'rating' => $productDatabase->seller_info['item_score'] ?? 4.6,
+                        'sold' => $productDatabase->sales ?? 1000,
+                    ],
+                ]);
+            }
+        }
+
+        // Try TMAPI directly since kongcrdv is down
+        return $this->productDetailTmapi($request);
     }
 
     /**
@@ -1326,10 +1322,10 @@ class ProductController extends Controller
 
         // If cache is not available, make an API call
         try {
-            $value = $request->input('value');
-            $sort = $request->input('sort'); // Expecting format like 'VendorRating:Desc'
-            $page = $request->input('page', 0);
-            $productsCount = $request->input('productsCount', 20); // Reduced productsCount to 20 for quicker responses
+            $value = $request->input('q') ?? $request->input('value');
+            $sort = $request->input('sort', 'default');
+            $page = $request->input('page', 1);
+            $productsCount = $request->input('productsCount', 20);
             $provider = strtolower($request->input('provider', 'taobao'));
             $lang = $request->input('lang', 'en');
             $imageUrl = $request->input('imageUrl');
@@ -1338,41 +1334,49 @@ class ProductController extends Controller
             $subcategory = TaobaoSubcategory::where('unique_id', $request->catId)
                 ->pluck('unique')
                 ->first() ?? TaobaoSubcategoryName::where('unique_id', $request->catId)
-                    ->pluck('unique')
-                    ->first();
+                ->pluck('unique')
+                ->first();
 
             // Check if we need to translate the value before the API call
-            $translatedValue = $subcategory ? $subcategory : $this->translateText($value); // Translate to Chinese for search
-            $onboundSecret = env('ONEBOUND_SECRET');
-            // Base API URL construction
-            $baseApiUrl = $imageUrl
-                ? "https://api-gw.onebound.cn/$provider/item_search_img/?key=t3832825558&imgid=$imageUrl&seller_info=no&lang=$lang&page=$page&sort=$sort&page_size=$productsCount&secret=$onboundSecret"
-                : "https://api-gw.onebound.cn/$provider/item_search/?key=t3832825558&q=" . $translatedValue . "&page=$page&sort=$sort&page_size=$productsCount&seller_info=no&lang=$lang&secret=$onboundSecret";
+            $translatedValue = $subcategory ? $subcategory : $this->translateText($value);
 
-            // Making the external API request
-            $response = Http::timeout(50)->withoutVerifying()->get($baseApiUrl);
+            $tmapiToken = env('TMAPI_TOKEN');
+
+            // Use TMAPI (1688) since Onebound key is disabled
+            $baseApiUrl = $imageUrl
+                ? "http://api.tmapi.top/1688/search/image?img_url=$imageUrl&page=$page&page_size=$productsCount&sort=$sort&apiToken=$tmapiToken&language=$lang"
+                : "http://api.tmapi.top/1688/en/search/items?keyword=$translatedValue&page=$page&page_size=$productsCount&sort=$sort&apiToken=$tmapiToken";
+
+            // Proxy through china-proxy.optomall.uz
+            $proxyUrl = "https://china-proxy.optomall.uz?url=" . urlencode($baseApiUrl);
+
+            $response = Http::timeout(100)->withoutVerifying()->get($proxyUrl);
             $products = $response->json();
 
             // Check if products are found
-            if (empty($products['items']['item'])) {
+            if (empty($products['data']['items']) && empty($products['items']['item'])) {
+                Log::warning("Search failed or no products: " . json_encode($products));
                 return response()->json([
                     'error' => 'product_not_found',
                     'details' => $products,
                 ], 404);
             }
 
-            // Cache the successful response
-            Cache::put($cacheKey, $this->respondWithSuccess([
-                'products' => collect($products['items']['item'])->map(function ($product) use ($provider, $lang) {
+            $items = $products['data']['items'] ?? $products['items']['item'] ?? [];
+
+            $transformedData = $this->respondWithSuccess([
+                'products' => collect($items)->map(function ($product) use ($provider, $lang) {
                     return (new ProductResource($product, $provider, $lang))->resolve();
                 }),
-            ]), 600); // Store in cache for 10 minutes
-
-            return $this->respondWithSuccess([
-                'products' => collect($products['items']['item'])->map(function ($product) use ($provider, $lang) {
+                'data' => collect($items)->map(function ($product) use ($provider, $lang) {
                     return (new ProductResource($product, $provider, $lang))->resolve();
                 }),
             ]);
+
+            // Cache the successful response
+            Cache::put($cacheKey, $transformedData, 600); // Store in cache for 10 minutes
+
+            return $transformedData;
         } catch (\Exception $e) {
             Log::error('Error fetching products from Taobao: ' . $e->getMessage());
             return response()->json(['error' => 'service_unavailable', 'message' => $e->getMessage()], 503);
@@ -1466,8 +1470,8 @@ class ProductController extends Controller
             $subcategory = TaobaoSubcategory::where('unique_id', $request->catId)
                 ->pluck('unique')
                 ->first() ?? TaobaoSubcategoryName::where('unique_id', $request->catId)
-                    ->pluck('unique')
-                    ->first();
+                ->pluck('unique')
+                ->first();
 
             // Check if we need to translate the value before the API call
             $translatedValue = $subcategory ? $subcategory : $this->translateText($value); // Translate to Chinese for search
@@ -1722,7 +1726,6 @@ class ProductController extends Controller
                 'url' => $responseData['data']['image_url'],
                 'urlOrg' => $imageFullPath
             ]);
-
         } catch (\Throwable $e) {
             Log::error('Image search connection failed: ' . $e->getMessage());
 
@@ -1814,7 +1817,7 @@ class ProductController extends Controller
         $productsCount = max(1, (int) $productsCount);
 
         // Retrieve the products based on the query type
-        $productsQuery = HomePageProduct::where('type', $query)->where('is_deleted', false)->where('provider', '1688')->inRandomOrder();
+        $productsQuery = HomePageProduct::where('type', $query)->where('provider', '1688')->inRandomOrder();
 
         // Apply pagination
         $products = $productsQuery->paginate($productsCount, ['*'], 'page', $page);
@@ -1822,15 +1825,20 @@ class ProductController extends Controller
         // Transform the products into the desired structure
         $transformedProducts = $products->getCollection()->map(function ($product) use ($lang) {
             $isLiked = auth()->check() && auth()->user()->likedProducts()->where('product_id', $product->product_id)->exists();
+            $title = $product['title_' . $lang] ?? $product->title_uz ?? $product->title_ru ?? $product->title_en ?? '';
             return [
-                'id' => $product->product_id,
-                'title' => $product['title_' . $lang],
+                'id' => (string)$product->product_id,
+                'name' => $title,
+                'title' => $title,
                 'image' => $product->image,
-                'price' => $product->price,
-                'discounted_price' => $product->discounted_price,
+                'images' => [$product->image],
+                'price' => (float)$product->price,
+                'discounted_price' => (float)$product->discounted_price,
                 'product_url' => $product->product_url,
                 'provider' => $product->provider,
                 'is_liked' => $isLiked,
+                'rating' => 5,
+                'reviews' => rand(5, 50),
             ];
         });
 
@@ -2760,13 +2768,13 @@ class ProductController extends Controller
                     'x-rapidapi-host' => 'aibit-translator.p.rapidapi.com',
                     'x-rapidapi-key' => env('RAPIDAPI_KEY', '74e939e778mshea2f00b1b0170dap1cc6eajsnf05e5c9be03a'),
                 ])->post(
-                        'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
-                        [
-                            'from' => 'auto',
-                            'to' => $lang,
-                            'json' => $texts
-                        ]
-                    );
+                    'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
+                    [
+                        'from' => 'auto',
+                        'to' => $lang,
+                        'json' => $texts
+                    ]
+                );
 
                 if ($translateResponse->successful()) {
                     $translated = $translateResponse->json('trans', []);
@@ -2931,13 +2939,13 @@ class ProductController extends Controller
                         'x-rapidapi-host' => 'aibit-translator.p.rapidapi.com',
                         'x-rapidapi-key' => env('RAPIDAPI_KEY', '74e939e778mshea2f00b1b0170dap1cc6eajsnf05e5c9be03a'),
                     ])->post(
-                            'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
-                            [
-                                'from' => 'zh',
-                                'to' => $lang,
-                                'json' => $textsToTranslate
-                            ]
-                        );
+                        'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
+                        [
+                            'from' => 'zh',
+                            'to' => $lang,
+                            'json' => $textsToTranslate
+                        ]
+                    );
 
                     if ($translateResponse->successful()) {
                         $translated = $translateResponse->json('trans', []);
@@ -3120,13 +3128,13 @@ class ProductController extends Controller
                     'x-rapidapi-host' => 'aibit-translator.p.rapidapi.com',
                     'x-rapidapi-key' => env('RAPIDAPI_KEY', '74e939e778mshea2f00b1b0170dap1cc6eajsnf05e5c9be03a'),
                 ])->post(
-                        'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
-                        [
-                            'from' => 'zh',
-                            'to' => $lang,
-                            'json' => $titles
-                        ]
-                    );
+                    'https://aibit-translator.p.rapidapi.com/api/v1/translator/json',
+                    [
+                        'from' => 'zh',
+                        'to' => $lang,
+                        'json' => $titles
+                    ]
+                );
 
                 if ($translateResponse->successful()) {
                     $translated = $translateResponse->json('trans', []);

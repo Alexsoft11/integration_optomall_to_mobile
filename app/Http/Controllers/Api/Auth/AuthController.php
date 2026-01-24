@@ -48,41 +48,37 @@ class AuthController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'email' => 'required|string|email|unique:users|max:255',
-            'password' => 'required|string|min:8|same:confirm_password',
-            'confirm_password' => 'required|string|min:8',
+            'password' => 'required|string|min:8',
+            'name' => 'nullable|string|max:255',
+            'phone' => 'nullable|string|max:15',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['message' => 'validation_errors', 'errors' => $validator->errors()], 422);
         }
 
-        $tempUser = TempUser::create([
+        $user = User::create([
             'email' => $request->email,
             'password' => Hash::make($request->password),
-            'confirm_password' => $request->confirm_password,
+            'name' => $request->name,
+            'phone' => $request->phone,
+            'email_verified' => true,
+            'email_verified_at' => now(),
+            'info_filled' => true,
         ]);
 
-        $token = Str::random(60);
-        Cache::put($token, $tempUser->id, now()->addMinutes(60));
+        $token = $user->createToken('AuthToken')->plainTextToken;
 
-        try {
-            $resend = Resend::client(env('RESEND_API_KEY'));
-
-            $resend->emails->send([
-                'from' => 'Optomall <noreply@optomall.uz>',
-                'to' => [$tempUser->email],
-                'subject' => 'Verify your email address',
-                'html' => '<p>Quyidagi havolani bosish orqali elektron pochtangizni tasdiqlang:</p>'
-                    . '<p><a href="' . url('/api/verify-email/' . $token) . '">Tasdiqlash</a></p>',
-            ]);
-        } catch (\Throwable $e) {
-            return response()->json([
-                'message' => 'email_sending_failed',
-                'error' => $e->getMessage(),
-            ], 400);
-        }
-
-        return response()->json(['message' => 'verification_email_sent'], 201);
+        return response()->json([
+            'message' => 'user_registered_successfully',
+            'token' => $token,
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'phone' => $user->phone,
+            ]
+        ], 201);
     }
 
     /**
@@ -199,11 +195,6 @@ class AuthController extends Controller
             return response()->json(['message' => 'add_personal_data', "unique_id" => $user->unique_id]);
         }
 
-        // Check if the email is verified
-        if ($type === 'email' && !$user->email_verified) {
-            return response()->json(['message' => 'email_not_verified', 'error' => false], 403);
-        }
-
         // Generate token
         $token = $user->createToken('AuthToken')->plainTextToken;
         $createdAt = Carbon::now();
@@ -211,6 +202,12 @@ class AuthController extends Controller
 
         return response()->json([
             'token' => $token,
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'phone' => $user->phone,
+            ],
             'info_filled' => $user->info_filled,
             'created_at' => $createdAt->toDateTimeString(),
             'expires_at' => $expiresAt->toDateTimeString(),
@@ -557,7 +554,6 @@ class AuthController extends Controller
 
             // Check uniqueness
             $existingOtps = array_column($_SESSION['generated_otps'] ?? [], 'otp');
-
         } while (in_array($otp, $existingOtps));
 
         $_SESSION['generated_otps'][] = [

@@ -12,7 +12,7 @@ class ProductResource extends JsonResource
     protected $provider;
     protected $lang;
 
-    public function __construct($resource, $provider, $lang)
+    public function __construct($resource, $provider = 'taobao', $lang = 'en')
     {
         parent::__construct($resource);
         $this->provider = $provider;
@@ -53,17 +53,21 @@ class ProductResource extends JsonResource
         // $translatedTitle = $this->translateText($this->resource['title'], $this->lang);
 
         return [
-            'id' => $this->resource['num_iid'] ?? $this->resource['item_id'] ?? null,
-            'title' => $this->resource['title'] ?? '', // Return translated title
+            'id' => (string)($this->resource['num_iid'] ?? $this->resource['item_id'] ?? $this->resource['num_id'] ?? ''),
+            'name' => $this->resource['title'] ?? '', // Mobile app expects 'name' instead of 'title'
+            'title' => $this->resource['title'] ?? '',
             'price' => round($this->addPercentToPrice($calculatedPrice, $this->percent)),
             'discounted_price' => round($calculatedPromotionPrice
                 ? $this->addPercentToPrice($calculatedPromotionPrice, $this->percent)
                 : $this->addPercentToPrice($calculatedPrice, $this->percent)),
             'discount_percent' => $discountPercent,
             'image' => $this->resource['pic_url'] ?? $this->resource['img'] ?? null,
+            'images' => [$this->resource['pic_url'] ?? $this->resource['img'] ?? ''], // Mobile app expects array of images
             'product_url' => $this->resource['detail_url'] ?? $this->resource['product_url'] ?? null,
             'provider' => $this->provider,
             'is_liked' => false,
+            'rating' => 5,
+            'reviews' => rand(10, 100),
         ];
     }
 
