@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, SafeAreaView, Dimensions } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, SafeAreaView, Dimensions, Image } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { productService } from '../../src/api/productService';
 import { ImageCarousel } from '../../src/components/ImageCarousel';
@@ -19,7 +19,7 @@ export default function ProductDetailScreen() {
         const fetchDetail = async () => {
             try {
                 const data = await productService.getProductDetail(id as string, (provider as string) || 'taobao');
-                setProduct(data.data);
+                setProduct(data.detail || data.data);
             } catch (error) {
                 console.error('Failed to fetch product detail:', error);
             } finally {
@@ -27,7 +27,7 @@ export default function ProductDetailScreen() {
             }
         };
         fetchDetail();
-    }, [id]);
+    }, [id, provider]);
 
     if (loading) {
         return (
@@ -48,7 +48,9 @@ export default function ProductDetailScreen() {
         );
     }
 
-    const images = product.images || [product.image_url];
+    const images = product.images ||
+        (product.pictures ? product.pictures.map((p: any) => p.image_url) : null) ||
+        [product.image_url || product.image];
     const displayPrice = selectedSku ? selectedSku.price : product.price;
 
     return (
@@ -58,78 +60,138 @@ export default function ProductDetailScreen() {
                 <View className="relative">
                     <ImageCarousel images={images} />
 
-                    <SafeAreaView className="absolute top-0 left-0 right-0 p-4 flex-row justify-between items-center">
+                    <View className="absolute top-12 left-0 right-0 p-4 flex-row justify-between items-center">
                         <TouchableOpacity
                             onPress={() => router.back()}
-                            className="w-10 h-10 bg-background/50 rounded-full items-center justify-center backdrop-blur-md border border-white/20"
+                            className="w-10 h-10 bg-background/50 rounded-lg items-center justify-center border border-white/20"
                         >
                             <ChevronLeft size={24} className="text-foreground" />
                         </TouchableOpacity>
 
-                        <View className="flex-row space-x-2">
-                            <TouchableOpacity className="w-10 h-10 bg-background/50 rounded-full items-center justify-center backdrop-blur-md border border-white/20">
+                        <View className="flex-row gap-2">
+                            <TouchableOpacity className="w-10 h-10 bg-background/50 rounded-lg items-center justify-center border border-white/20">
                                 <Share2 size={20} className="text-foreground" />
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => setIsFavorite(!isFavorite)}
-                                className="w-10 h-10 bg-background/50 rounded-full items-center justify-center backdrop-blur-md border border-white/20"
+                                className="w-10 h-10 bg-background/50 rounded-lg items-center justify-center border border-white/20"
                             >
                                 <Heart size={20} className={isFavorite ? "text-red-500" : "text-foreground"} fill={isFavorite ? "#ef4444" : "none"} />
                             </TouchableOpacity>
                         </View>
-                    </SafeAreaView>
+                    </View>
                 </View>
 
                 {/* Content */}
                 <View className="p-4">
-                    <View className="flex-row justify-between items-start mb-2">
-                        <Text className="text-2xl font-bold text-primary">{displayPrice} сум</Text>
-                        <View className="bg-orange-500/10 px-2 py-1 rounded-md border border-orange-500/20">
-                            <Text className="text-orange-500 font-bold text-xs">TAOBAO</Text>
+                    {/* Price & Provider */}
+                    <View className="flex-row justify-between items-start mb-4">
+                        <View>
+                            <Text className="text-3xl font-bold text-primary">{displayPrice} сум</Text>
+                            {product.orginal_price && product.orginal_price !== product.price && (
+                                <Text className="text-sm text-muted-foreground line-through">
+                                    {product.orginal_price} сум
+                                </Text>
+                            )}
+                        </View>
+                        <View className="bg-orange-500/10 px-3 py-1 rounded-full border border-orange-500/20">
+                            <Text className="text-orange-500 font-bold text-xs uppercase">
+                                {product.provider || 'TAOBAO'}
+                            </Text>
                         </View>
                     </View>
 
-                    <Text className="text-lg font-bold text-foreground mb-4" numberOfLines={3}>
+                    <Text className="text-xl font-semibold text-foreground mb-6 leading-7">
                         {product.title}
                     </Text>
 
-                    {/* Sku Selector */}
-                    {product.properties && product.properties.length > 0 && (
-                        <SkuSelector
-                            properties={product.properties}
-                            skus={product.skus || []}
-                            onSkuSelected={setSelectedSku}
-                        />
+                    {/* Quantity Price Ranges (Wholesale) */}
+                    {product.quantityRanges && product.quantityRanges.length > 0 && (
+                        <View className="mb-6 bg-card p-4 rounded-2xl border border-border">
+                            <Text className="text-sm font-bold text-foreground mb-3">Оптовые цены:</Text>
+                            <View className="flex-row justify-between">
+                                {product.quantityRanges.map((range: any, idx: number) => (
+                                    <View key={idx} className="items-center flex-1">
+                                        <Text className="text-xs text-muted-foreground">от {range.minQuantity} шт.</Text>
+                                        <Text className="text-sm font-bold text-primary">{range.price} сум</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
                     )}
 
-                    {/* Description Placeholder */}
-                    <View className="mt-4 border-t border-border pt-4">
-                        <Text className="text-xl font-bold text-foreground mb-2">Описание</Text>
-                        <Text className="text-muted-foreground leading-6">
-                            {product.description || "Информация о товаре загружается или отсутствует."}
+                    {/* Sku Selector */}
+                    {(product.properties || product.props_list) && (
+                        <View className="mb-6">
+                            <SkuSelector
+                                properties={product.properties || []}
+                                skus={product.skus || []}
+                                onSkuSelected={setSelectedSku}
+                            />
+                        </View>
+                    )}
+
+                    {/* Attributes / Composition */}
+                    {product.composition && Object.keys(product.composition).length > 0 && (
+                        <View className="mb-6">
+                            <Text className="text-lg font-bold text-foreground mb-3">Характеристики</Text>
+                            <View className="bg-card rounded-2xl border border-border overflow-hidden">
+                                {Object.entries(product.composition).map(([key, value]: [string, any], idx) => (
+                                    <View key={idx} className={`flex-row p-3 ${idx % 2 === 0 ? 'bg-muted/30' : ''}`}>
+                                        <Text className="flex-1 text-sm text-muted-foreground">{key}</Text>
+                                        <Text className="flex-1 text-sm text-foreground font-medium">{value}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
+                    )}
+
+                    {/* Description */}
+                    <View className="mt-4 border-t border-border pt-6">
+                        <Text className="text-xl font-bold text-foreground mb-4">Описание товара</Text>
+                        <Text className="text-foreground/80 leading-6 mb-4">
+                            {product.description && product.description !== 'undefined'
+                                ? product.description
+                                : "Подробное описание товара доступно ниже в виде изображений."}
                         </Text>
+
+                        {/* Description Images */}
+                        <View className="gap-2">
+                            {(product.description_images || product.pictures)?.map((img: any, idx: number) => {
+                                const url = typeof img === 'string' ? img : (img.image_url || img.url);
+                                if (!url) return null;
+                                return (
+                                    <Image
+                                        key={idx}
+                                        source={{ uri: url.startsWith('//') ? `https:${url}` : url }}
+                                        style={{ width: '100%', height: 400, borderRadius: 12 }}
+                                        resizeMode="contain"
+                                    />
+                                );
+                            })}
+                        </View>
                     </View>
 
-                    <View className="h-32" /> {/* Space for sticky footer */}
+                    <View className="h-40" />
                 </View>
             </ScrollView>
 
             {/* Sticky Footer */}
-            <BlurView intensity={80} tint="dark" className="absolute bottom-0 left-0 right-0 border-t border-white/10 p-4 pb-8 bg-background/80">
-                <View className="flex-row items-center space-x-4">
+            <BlurView intensity={90} tint="light" className="absolute bottom-0 left-0 right-0 border-t border-border p-4 pb-8 bg-white/80 dark:bg-black/80">
+                <View className="flex-row items-center gap-4">
                     <View className="flex-1">
-                        <Text className="text-muted-foreground text-xs">Итого:</Text>
-                        <Text className="text-xl font-bold text-foreground">{displayPrice} сум</Text>
+                        <Text className="text-muted-foreground text-xs">Цена за единицу:</Text>
+                        <Text className="text-xl font-bold text-primary">{displayPrice} сум</Text>
                     </View>
 
                     <TouchableOpacity
-                        className="flex-[2] bg-primary h-14 rounded-2xl flex-row items-center justify-center"
+                        className="flex-[2] bg-primary h-14 rounded-2xl flex-row items-center justify-center shadow-lg shadow-primary/20"
                         onPress={() => {
-                            if (product.properties?.length > 0 && !selectedSku) {
-                                alert("Пожалуйста, выберите параметры товара");
+                            if ((product.properties?.length > 0 || product.props_list) && !selectedSku) {
+                                alert("Пожалуйста, выберите параметры товара (цвет, размер)");
                                 return;
                             }
-                            alert("Добавлено в корзину");
+                            alert("Товар добавлен в корзину!");
                         }}
                     >
                         <ShoppingCart size={20} className="text-primary-foreground" />
