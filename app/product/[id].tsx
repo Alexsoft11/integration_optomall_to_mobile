@@ -144,16 +144,24 @@ export default function ProductDetailScreen() {
                     )}
 
                     {/* Attributes / Composition */}
-                    {product.composition && Object.keys(product.composition).length > 0 && (
+                    {product.composition && (Array.isArray(product.composition) ? product.composition.length > 0 : Object.keys(product.composition).length > 0) && (
                         <View className="mb-6">
                             <Text className="text-lg font-bold text-foreground mb-3">Характеристики</Text>
                             <View className="bg-card rounded-2xl border border-border overflow-hidden">
-                                {Object.entries(product.composition).map(([key, value]: [string, any], idx) => (
-                                    <View key={idx} className={`flex-row p-3 ${idx % 2 === 0 ? 'bg-muted/30' : ''}`}>
-                                        <Text className="flex-1 text-sm text-muted-foreground">{key}</Text>
-                                        <Text className="flex-1 text-sm text-foreground font-medium">{value}</Text>
-                                    </View>
-                                ))}
+                                {Array.isArray(product.composition)
+                                    ? product.composition.map((item: any, idx: number) => (
+                                        <View key={idx} className={`flex-row p-3 ${idx % 2 === 0 ? 'bg-muted/30' : ''}`}>
+                                            <Text className="flex-1 text-sm text-muted-foreground">{item.key || item.name}</Text>
+                                            <Text className="flex-1 text-sm text-foreground font-medium">{item.value}</Text>
+                                        </View>
+                                    ))
+                                    : Object.entries(product.composition).map(([key, value]: [string, any], idx) => (
+                                        <View key={idx} className={`flex-row p-3 ${idx % 2 === 0 ? 'bg-muted/30' : ''}`}>
+                                            <Text className="flex-1 text-sm text-muted-foreground">{key}</Text>
+                                            <Text className="flex-1 text-sm text-foreground font-medium">{String(value)}</Text>
+                                        </View>
+                                    ))
+                                }
                             </View>
                         </View>
                     )}
